@@ -26,14 +26,15 @@ var (
 )
 
 type Release struct {
-	Version  string `json:"version"`
-	Sequence uint64 `json:"sequence"`
-	URL      string `json:"url"`
-	Size     int64  `json:"size"`
-	SHA256   string `json:"sha256"`
-	Verity   string `json:"verity"`
-	Slot     string `json:"slot"`
-	Arch     string `json:"arch"`
+	Version  string   `json:"version"`
+	Sequence uint64   `json:"sequence"`
+	URL      string   `json:"url"`
+	Parts    []string `json:"parts,omitempty"`
+	Size     int64    `json:"size"`
+	SHA256   string   `json:"sha256"`
+	Verity   string   `json:"verity"`
+	Slot     string   `json:"slot"`
+	Arch     string   `json:"arch"`
 }
 
 type App struct {
@@ -89,12 +90,23 @@ func (ix *Index) Validate() error {
 			if r.Sequence == 0 || r.Size <= 0 || r.URL == "" || !digestOK(r.SHA256) || !digestOK(r.Verity) || !digestOK(r.Slot) {
 				return fmt.Errorf("%w: %s release %d", ErrInvalid, app.ID, r.Sequence)
 			}
+			for _, part := range r.Parts {
+				if part == "" {
+					return fmt.Errorf("%w: %s release %d has an empty part", ErrInvalid, app.ID, r.Sequence)
+				}
+			}
 			if r.Arch != "amd64" && r.Arch != "arm64" {
 				return fmt.Errorf("%w: %s architecture %q", ErrInvalid, app.ID, r.Arch)
 			}
 		}
 	}
 	return nil
+}
+
+// URLs lists where the image of a release is served, in order: the image is
+// the concatenation of every piece.
+func (r *Release) URLs() []string {
+	return append([]string{r.URL}, r.Parts...)
 }
 
 func Encode(ix *Index) ([]byte, error) {

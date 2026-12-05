@@ -414,3 +414,36 @@ func TestUpdateWhileTheApplicationRuns(t *testing.T) {
 		t.Fatalf("after remove: mount %v, trees %v", err, trees)
 	}
 }
+
+func TestInstallsAnImageServedInPieces(t *testing.T) {
+	m, p, server, base := setup(t)
+	ctx := context.Background()
+	r := p.release(t, 1, "pieces")
+	whole := p.files["hello-1.sxi"]
+	third := len(whole) / 3
+	p.files["hello-1.part0"] = whole[:third]
+	p.files["hello-1.part1"] = whole[third : 2*third]
+	p.files["hello-1.part2"] = whole[2*third:]
+	r.URL = "/hello-1.part0"
+	r.Parts = []string{server.URL + "/hello-1.part2", server.URL + "/hello-1.part1"}
+	p.publish(t, server.URL, 1, r)
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Install(ctx, "dev.sinty.hello", nil); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("pieces out of order: %v", err)
+	}
+	r.URL = "/hello-1.part0"
+	r.Parts = []string{server.URL + "/hello-1.part1", server.URL + "/hello-1.part2"}
+	p.publish(t, server.URL, 2, r)
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Install(ctx, "dev.sinty.hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(base, "run", "apps", "dev.sinty.hello", "Images/amd64/main"))
+	if err != nil || !strings.Contains(string(script), "pieces") {
+		t.Fatalf("mounted entry = %q, %v", script, err)
+	}
+}

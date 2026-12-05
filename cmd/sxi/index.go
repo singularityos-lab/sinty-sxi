@@ -102,6 +102,7 @@ func indexAdd(args []string) error {
 	homepage := fs.String("homepage", "", "project page")
 	license := fs.String("license", "", "SPDX license")
 	keep := fs.Int("keep", 2, "releases kept per architecture")
+	parts := fs.String("parts", "", "comma separated URLs of the pieces served after -url, in order")
 	fs.Parse(args)
 	if err := required(fs, "pack", "url"); err != nil {
 		return err
@@ -143,7 +144,11 @@ func indexAdd(args []string) error {
 	if app.Name == "" {
 		return errors.New("index add: -name is required for a new application")
 	}
-	kept := []index.Release{{Version: p.Version, Sequence: p.Sequence, URL: *url, Size: p.Size, SHA256: p.SHA256, Verity: p.Verity, Slot: p.Slot, Arch: *arch}}
+	release := index.Release{Version: p.Version, Sequence: p.Sequence, URL: *url, Size: p.Size, SHA256: p.SHA256, Verity: p.Verity, Slot: p.Slot, Arch: *arch}
+	if *parts != "" {
+		release.Parts = strings.Split(*parts, ",")
+	}
+	kept := []index.Release{release}
 	count := 1
 	for _, r := range app.Releases {
 		if r.Arch == *arch {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"net/http"
@@ -326,7 +327,27 @@ func (m *Manager) find(id string) (string, *index.App) {
 }
 
 func (m *Manager) download(ctx context.Context, r *index.Release, dest string, progress Progress) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	var done int64
+	buf := make([]byte, 1<<20)
+	for _, url := range r.URLs() {
+		if err := m.fetchPiece(ctx, url, r.Size, f, h, &done, buf, progress); err != nil {
+			return err
+		}
+	}
+	if done != r.Size || hex.EncodeToString(h.Sum(nil)) != r.SHA256 {
+		return fmt.Errorf("%w: size or digest", ErrMismatch)
+	}
+	return f.Sync()
+}
+
+func (m *Manager) fetchPiece(ctx context.Context, url string, size int64, f *os.File, h hash.Hash, done *int64, buf []byte, progress Progress) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -336,22 +357,14 @@ func (m *Manager) download(ctx context.Context, r *index.Release, dest string, p
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("manager: %s: %s", r.URL, resp.Status)
+		return fmt.Errorf("manager: %s: %s", url, resp.Status)
 	}
-	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	var done int64
-	buf := make([]byte, 1<<20)
-	body := io.LimitReader(resp.Body, r.Size+1)
+	body := io.LimitReader(resp.Body, size-*done+1)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
-			done += int64(n)
-			if done > r.Size {
+			*done += int64(n)
+			if *done > size {
 				return fmt.Errorf("%w: the image is larger than listed", ErrMismatch)
 			}
 			h.Write(buf[:n])
@@ -359,20 +372,16 @@ func (m *Manager) download(ctx context.Context, r *index.Release, dest string, p
 				return err
 			}
 			if progress != nil {
-				progress("download", done, r.Size)
+				progress("download", *done, size)
 			}
 		}
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if done != r.Size || hex.EncodeToString(h.Sum(nil)) != r.SHA256 {
-		return fmt.Errorf("%w: size or digest", ErrMismatch)
-	}
-	return f.Sync()
 }
 
 func (m *Manager) Install(ctx context.Context, id string, progress Progress) error {
