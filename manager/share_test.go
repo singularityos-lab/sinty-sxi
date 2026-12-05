@@ -82,3 +82,29 @@ func TestAutostartEntriesFollowTheApplication(t *testing.T) {
 		t.Fatal("autostart entry left behind after removal")
 	}
 }
+
+func TestExportShareLinksOnlyMachineDescriptions(t *testing.T) {
+	run := t.TempDir()
+	m := &Manager{cfg: Config{Run: run}}
+	id := "dev.sinty.android"
+	machines := filepath.Join(m.appMount(id), "share", "singularity", "machines")
+	os.MkdirAll(filepath.Join(machines, "android"), 0o755)
+	os.WriteFile(filepath.Join(machines, "android.machine"), []byte("[Machine]\nKernel=android/kernel\n"), 0o644)
+	os.WriteFile(filepath.Join(machines, "android", "kernel"), []byte{0x4d, 0x5a}, 0o644)
+	os.WriteFile(filepath.Join(machines, "notes.txt"), []byte("x"), 0o644)
+	m.exportShare(id)
+	exported := filepath.Join(m.shareDir(), "singularity", "machines")
+	target, err := os.Readlink(filepath.Join(exported, "android.machine"))
+	if err != nil || target != filepath.Join(machines, "android.machine") {
+		t.Fatalf("description link = %q, %v", target, err)
+	}
+	for _, name := range []string{"notes.txt", "android"} {
+		if _, err := os.Lstat(filepath.Join(exported, name)); err == nil {
+			t.Fatalf("%s was exported", name)
+		}
+	}
+	m.unexportShare(id)
+	if _, err := os.Lstat(filepath.Join(exported, "android.machine")); err == nil {
+		t.Fatal("the description stayed after removal")
+	}
+}

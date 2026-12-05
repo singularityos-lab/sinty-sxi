@@ -19,6 +19,7 @@ var shareDirs = []string{
 	"singularity/files-actions",
 	"singularity/widgets",
 	"singularity/cards",
+	"singularity/machines",
 }
 
 func (m *Manager) shareDir() string {
@@ -71,6 +72,9 @@ func (m *Manager) exportShare(id string) {
 		base := filepath.Join(share, dir)
 		filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !validName(d.Name()) {
+				return nil
+			}
+			if dir == "singularity/machines" && (filepath.Dir(path) != base || !strings.HasSuffix(d.Name(), ".machine")) {
 				return nil
 			}
 			rel, err := filepath.Rel(share, path)
