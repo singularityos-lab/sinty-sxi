@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -100,16 +101,27 @@ func (p *publisher) publish(t *testing.T, base string, sequence uint64, releases
 			releases[i].URL = base + releases[i].URL
 		}
 	}
-	data, err := index.Encode(&index.Index{
+	ix := &index.Index{
 		Schema: index.Schema, Root: hex.EncodeToString(id[:]), Name: "Test", Sequence: sequence, Generated: "2027-01-01T00:00:00Z",
 		Apps: []index.App{{ID: "dev.sinty.hello", Name: "Hello", Releases: releases}},
-	})
+	}
+	delete(p.files, "index2.json")
+	if ix.NeedsNewerClients() {
+		p.put(t, "index2.json", ix)
+		ix = ix.Legacy()
+	}
+	p.put(t, "index.json", ix)
+	p.files["index.certs"] = p.certs
+}
+
+func (p *publisher) put(t *testing.T, name string, ix *index.Index) {
+	t.Helper()
+	data, err := index.Encode(ix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.files["index.json"] = data
-	p.files["index.json.cose"] = cose.Sign(p.leaf, cose.IndexType, data, true)
-	p.files["index.certs"] = p.certs
+	p.files[name] = data
+	p.files[name+".cose"] = cose.Sign(p.leaf, cose.IndexType, data, true)
 }
 
 func setup(t *testing.T) (*Manager, *publisher, *httptest.Server, string) {
@@ -445,5 +457,43 @@ func TestInstallsAnImageServedInPieces(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(base, "run", "apps", "dev.sinty.hello", "Images/amd64/main"))
 	if err != nil || !strings.Contains(string(script), "pieces") {
 		t.Fatalf("mounted entry = %q, %v", script, err)
+	}
+}
+
+func TestReleaseForANewerSystemIsHeldBack(t *testing.T) {
+	m, p, server, _ := setup(t)
+	m.cfg.OSBuild = "26A030"
+	ctx := context.Background()
+	first := p.release(t, 1, "one")
+	second := p.release(t, 2, "two")
+	second.MinOS = "26A040"
+	p.publish(t, server.URL, 1, first, second)
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Install(ctx, "dev.sinty.hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	if inst := m.reg.Apps["dev.sinty.hello"]; inst == nil || inst.Active.Sequence != 1 {
+		t.Fatalf("installed = %+v", inst)
+	}
+	if apps := m.Available(); len(apps) != 1 || apps[0].NeedsOS != "26A040" {
+		t.Fatalf("available = %+v", apps)
+	}
+	if updates := m.Updates(); len(updates) != 0 {
+		t.Fatalf("updates on the old system = %v", updates)
+	}
+	if err := m.Install(ctx, "dev.sinty.hello", nil); !errors.Is(err, ErrUpToDate) {
+		t.Fatalf("reinstall: %v", err)
+	}
+	if bytes.Contains(p.files["index.json"], []byte("min_os")) || !bytes.Contains(p.files["index2.json"], []byte("min_os")) {
+		t.Fatalf("older systems would read min_os:\n%s", p.files["index.json"])
+	}
+	m.cfg.OSBuild = "26A041"
+	if apps := m.Available(); apps[0].NeedsOS != "" {
+		t.Fatalf("needs after the system update = %q", apps[0].NeedsOS)
+	}
+	if updates := m.Updates(); len(updates) != 1 {
+		t.Fatalf("updates on the new system = %v", updates)
 	}
 }

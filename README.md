@@ -188,6 +188,10 @@ sxi index add -index index.json -pack app.json -url https://example.org/app-1.sx
 sxi index sign -index index.json -key index.key -certs index.certs -root root.pub
 ```
 
+A release built against a newer system takes `-min-os 26A040`, the oldest
+system build that can run it. Older systems keep the release they can run and
+list the newer one as waiting for a system update; they never install it.
+
 Every `add` and `remove` raises the index sequence. `sign` checks the signed
 result against the root before it writes `index.json.cose` and `index.certs`.
 

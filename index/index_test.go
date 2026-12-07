@@ -82,3 +82,42 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("duplicate app: %v", err)
 	}
 }
+
+func TestLatestForSystem(t *testing.T) {
+	app := App{Releases: []Release{
+		{Sequence: 1, Arch: "amd64"},
+		{Sequence: 2, Arch: "amd64", MinOS: "26A040"},
+		{Sequence: 3, Arch: "arm64"},
+	}}
+	if r := app.LatestFor("amd64", "26A030"); r == nil || r.Sequence != 1 {
+		t.Fatalf("old system = %+v", r)
+	}
+	if r := app.LatestFor("amd64", "26A040"); r == nil || r.Sequence != 2 {
+		t.Fatalf("new system = %+v", r)
+	}
+	if r := app.LatestFor("amd64", ""); r == nil || r.Sequence != 2 {
+		t.Fatalf("unknown system = %+v", r)
+	}
+	for build, ok := range map[string]bool{"26A040": true, "26B040": false, "6A040": false, "26A04x": false} {
+		if ValidOSBuild(build) != ok {
+			t.Errorf("ValidOSBuild(%q) = %v", build, !ok)
+		}
+	}
+}
+
+func TestLegacyIndexDropsNewerReleases(t *testing.T) {
+	ix := &Index{Apps: []App{
+		{ID: "a", Releases: []Release{{Sequence: 1}, {Sequence: 2, MinOS: "26A040"}}},
+		{ID: "b", Releases: []Release{{Sequence: 1, MinOS: "26A040"}}},
+	}}
+	if !ix.NeedsNewerClients() {
+		t.Fatal("min_os release not noticed")
+	}
+	legacy := ix.Legacy()
+	if len(legacy.Apps) != 1 || legacy.Apps[0].ID != "a" || len(legacy.Apps[0].Releases) != 1 || legacy.NeedsNewerClients() {
+		t.Fatalf("legacy = %+v", legacy)
+	}
+	if len(ix.Apps) != 2 || len(ix.Apps[0].Releases) != 2 {
+		t.Fatalf("source changed = %+v", ix)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -103,7 +104,11 @@ func indexAdd(args []string) error {
 	license := fs.String("license", "", "SPDX license")
 	keep := fs.Int("keep", 2, "releases kept per architecture")
 	parts := fs.String("parts", "", "comma separated URLs of the pieces served after -url, in order")
+	minOS := fs.String("min-os", "", "oldest system build that can run this release, such as 26A040")
 	fs.Parse(args)
+	if *minOS != "" && !index.ValidOSBuild(*minOS) {
+		return fmt.Errorf("index add: -min-os %q is not a system build such as 26A040", *minOS)
+	}
 	if err := required(fs, "pack", "url"); err != nil {
 		return err
 	}
@@ -144,7 +149,7 @@ func indexAdd(args []string) error {
 	if app.Name == "" {
 		return errors.New("index add: -name is required for a new application")
 	}
-	release := index.Release{Version: p.Version, Sequence: p.Sequence, URL: *url, Size: p.Size, SHA256: p.SHA256, Verity: p.Verity, Slot: p.Slot, Arch: *arch}
+	release := index.Release{Version: p.Version, Sequence: p.Sequence, URL: *url, Size: p.Size, SHA256: p.SHA256, Verity: p.Verity, Slot: p.Slot, Arch: *arch, MinOS: *minOS}
 	if *parts != "" {
 		release.Parts = strings.Split(*parts, ",")
 	}
@@ -197,6 +202,7 @@ func indexSign(args []string) error {
 	key := fs.String("key", "", "delegated index private key")
 	certs := fs.String("certs", "", "index delegation issued by sxi delegate -purpose index")
 	root := fs.String("root", "", "publisher root public key, to check the result")
+	out := fs.String("o", "", "directory to publish index.json and index2.json into, needed once a release has -min-os")
 	fs.Parse(args)
 	if err := required(fs, "key", "certs", "root"); err != nil {
 		return err
@@ -205,22 +211,52 @@ func indexSign(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *out != "" {
+		return publishIndex(ix, *out, *key, *certs, *root)
+	}
+	if ix.NeedsNewerClients() {
+		return fmt.Errorf("index sign: releases with -min-os are published with -o DIR, so older systems keep reading an index.json without them")
+	}
 	if err := writeIndex(*path, ix); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(*path)
+	certsOut := strings.TrimSuffix(*path, ".json") + ".certs"
+	if certsOut == *path {
+		certsOut = *path + ".certs"
+	}
+	return signIndex(*path, certsOut, *key, *certs, *root)
+}
+
+func publishIndex(ix *index.Index, dir, key, certs, root string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, content := range map[string]*index.Index{"index2.json": ix, "index.json": ix.Legacy()} {
+		path := filepath.Join(dir, name)
+		if err := writeIndex(path, content); err != nil {
+			return err
+		}
+		if err := signIndex(path, filepath.Join(dir, "index.certs"), key, certs, root); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func signIndex(path, certsOut, key, certs, root string) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	leaf, err := readPrivate(*key)
+	leaf, err := readPrivate(key)
 	if err != nil {
 		return err
 	}
-	delegation, err := os.ReadFile(*certs)
+	delegation, err := os.ReadFile(certs)
 	if err != nil {
 		return err
 	}
-	rootKey, err := readPublic(*root)
+	rootKey, err := readPublic(root)
 	if err != nil {
 		return err
 	}
@@ -232,12 +268,8 @@ func indexSign(args []string) error {
 	if _, err := index.Verify(data, signature, delegation, store, time.Now(), 0); err != nil {
 		return fmt.Errorf("index sign: the signed index does not verify: %w", err)
 	}
-	if err := os.WriteFile(*path+".cose", signature, 0o644); err != nil {
+	if err := os.WriteFile(path+".cose", signature, 0o644); err != nil {
 		return err
-	}
-	certsOut := strings.TrimSuffix(*path, ".json") + ".certs"
-	if certsOut == *path {
-		certsOut = *path + ".certs"
 	}
 	return os.WriteFile(certsOut, delegation, 0o644)
 }

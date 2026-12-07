@@ -35,6 +35,7 @@ type Release struct {
 	Verity   string   `json:"verity"`
 	Slot     string   `json:"slot"`
 	Arch     string   `json:"arch"`
+	MinOS    string   `json:"min_os,omitempty"`
 }
 
 type App struct {
@@ -94,6 +95,9 @@ func (ix *Index) Validate() error {
 				if part == "" {
 					return fmt.Errorf("%w: %s release %d has an empty part", ErrInvalid, app.ID, r.Sequence)
 				}
+			}
+			if r.MinOS != "" && !ValidOSBuild(r.MinOS) {
+				return fmt.Errorf("%w: %s release %d minimum system %q", ErrInvalid, app.ID, r.Sequence, r.MinOS)
 			}
 			if r.Arch != "amd64" && r.Arch != "arm64" {
 				return fmt.Errorf("%w: %s architecture %q", ErrInvalid, app.ID, r.Arch)
@@ -187,6 +191,72 @@ func (a *App) Latest(arch string) *Release {
 		}
 	}
 	return best
+}
+
+func (a *App) LatestFor(arch, osBuild string) *Release {
+	var best *Release
+	for i := range a.Releases {
+		r := &a.Releases[i]
+		if r.Arch != arch || !OSAtLeast(osBuild, r.MinOS) {
+			continue
+		}
+		if best == nil || r.Sequence > best.Sequence {
+			best = r
+		}
+	}
+	return best
+}
+
+func (ix *Index) Legacy() *Index {
+	out := *ix
+	out.Apps = nil
+	for _, app := range ix.Apps {
+		var kept []Release
+		for _, r := range app.Releases {
+			if r.MinOS == "" {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		app.Releases = kept
+		out.Apps = append(out.Apps, app)
+	}
+	return &out
+}
+
+func (ix *Index) NeedsNewerClients() bool {
+	for _, app := range ix.Apps {
+		for _, r := range app.Releases {
+			if r.MinOS != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ValidOSBuild(build string) bool {
+	if len(build) != 6 || build[2] != 'A' {
+		return false
+	}
+	for i, c := range build {
+		if i == 2 {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func OSAtLeast(have, need string) bool {
+	if need == "" || !ValidOSBuild(have) {
+		return true
+	}
+	return have >= need
 }
 
 func Decode32(value string) [wire.DigestSize]byte {

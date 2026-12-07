@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ var (
 	ErrNotInstalled = errors.New("manager: the application is not installed")
 	ErrNoPrevious   = errors.New("manager: there is no previous release to go back to")
 	ErrMismatch     = errors.New("manager: the download does not match the collection")
+	ErrNeedsNewerOS = errors.New("manager: the newest release needs a newer system")
+	errNotFound     = errors.New("manager: not found")
 )
 
 type Source struct {
@@ -62,6 +65,7 @@ type Config struct {
 	Run     string
 	Sources []Source
 	Arch    string
+	OSBuild string
 	Client  *http.Client
 	Mounter Mounter
 	Now     func() time.Time
@@ -74,6 +78,7 @@ type Available struct {
 	Source    string `json:"source"`
 	Official  bool   `json:"official"`
 	Installed *Slot  `json:"installed,omitempty"`
+	NeedsOS   string `json:"needs_os,omitempty"`
 }
 
 type Manager struct {
@@ -87,6 +92,9 @@ type Manager struct {
 func New(cfg Config) (*Manager, error) {
 	if cfg.Arch == "" {
 		cfg.Arch = runtime.GOARCH
+	}
+	if cfg.OSBuild == "" {
+		cfg.OSBuild = systemBuild("/etc/os-release")
 	}
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 10 * time.Minute}
@@ -199,6 +207,9 @@ func (m *Manager) get(ctx context.Context, url string, limit int64) ([]byte, err
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %s", errNotFound, url)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("manager: %s: %s", url, resp.Status)
 	}
@@ -222,12 +233,26 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (m *Manager) refresh(ctx context.Context, src Source) error {
-	data, err := m.get(ctx, src.URL+"/index.json", index.MaxBytes)
-	if err != nil {
-		return err
+func (m *Manager) fetchIndex(ctx context.Context, src Source) ([]byte, []byte, error) {
+	for _, name := range []string{"index2.json", "index.json"} {
+		data, err := m.get(ctx, src.URL+"/"+name, index.MaxBytes)
+		if errors.Is(err, errNotFound) && name != "index.json" {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		signature, err := m.get(ctx, src.URL+"/"+name+".cose", 65536)
+		if err != nil {
+			return nil, nil, err
+		}
+		return data, signature, nil
 	}
-	signature, err := m.get(ctx, src.URL+"/index.json.cose", 65536)
+	return nil, nil, errNotFound
+}
+
+func (m *Manager) refresh(ctx context.Context, src Source) error {
+	data, signature, err := m.fetchIndex(ctx, src)
 	if err != nil {
 		return err
 	}
@@ -271,10 +296,13 @@ func (m *Manager) Available() []Available {
 	for _, name := range names {
 		for _, app := range m.indexes[name].Index.Apps {
 			a := Available{App: app, Source: name, Official: official[name]}
+			var have uint64
 			if inst := m.reg.Apps[app.ID]; inst != nil && inst.Source == name {
 				slot := inst.Active
 				a.Installed = &slot
+				have = slot.Sequence
 			}
+			a.NeedsOS = m.needsOS(&app, have)
 			out = append(out, a)
 		}
 	}
@@ -294,7 +322,7 @@ func (m *Manager) Updates() []string {
 		if app == nil {
 			continue
 		}
-		latest := app.Latest(m.cfg.Arch)
+		latest := app.LatestFor(m.cfg.Arch, m.cfg.OSBuild)
 		if latest == nil || latest.Sequence <= inst.Active.Sequence {
 			continue
 		}
@@ -304,6 +332,32 @@ func (m *Manager) Updates() []string {
 		ids = append(ids, inst.ID)
 	}
 	return ids
+}
+
+func (m *Manager) needsOS(app *index.App, installed uint64) string {
+	newest := app.Latest(m.cfg.Arch)
+	if newest == nil || newest.Sequence <= installed || index.OSAtLeast(m.cfg.OSBuild, newest.MinOS) {
+		return ""
+	}
+	return newest.MinOS
+}
+
+func systemBuild(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		value, ok := strings.CutPrefix(line, "BUILD_ID=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), "\"'")
+		if index.ValidOSBuild(value) {
+			return value
+		}
+	}
+	return ""
 }
 
 func (m *Manager) Installed() []Installed {
@@ -391,8 +445,11 @@ func (m *Manager) Install(ctx context.Context, id string, progress Progress) err
 	if app == nil {
 		return ErrUnknownApp
 	}
-	release := app.Latest(m.cfg.Arch)
+	release := app.LatestFor(m.cfg.Arch, m.cfg.OSBuild)
 	if release == nil {
+		if app.Latest(m.cfg.Arch) != nil {
+			return ErrNeedsNewerOS
+		}
 		return ErrNoRelease
 	}
 	current := m.reg.Apps[id]
