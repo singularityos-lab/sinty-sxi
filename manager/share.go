@@ -20,6 +20,7 @@ var shareDirs = []string{
 	"singularity/widgets",
 	"singularity/cards",
 	"singularity/machines",
+	"singularity/help",
 }
 
 func (m *Manager) shareDir() string {

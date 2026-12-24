@@ -108,3 +108,24 @@ func TestExportShareLinksOnlyMachineDescriptions(t *testing.T) {
 		t.Fatal("the description stayed after removal")
 	}
 }
+
+func TestExportShareLinksTheGuideOfTheApplication(t *testing.T) {
+	m := &Manager{cfg: Config{Run: t.TempDir()}}
+	id := "org.example.guide"
+	page := filepath.Join("singularity", "help", "C", id, "index.md")
+	source := filepath.Join(m.appMount(id), "share", page)
+	os.MkdirAll(filepath.Dir(source), 0o755)
+	os.WriteFile(source, []byte("---\ntitle: Example\n---\n"), 0o644)
+	m.exportShare(id)
+	target, err := os.Readlink(filepath.Join(m.shareDir(), page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != source {
+		t.Fatalf("got %s, want %s", target, source)
+	}
+	m.unexportShare(id)
+	if _, err := os.Lstat(filepath.Join(m.shareDir(), page)); !os.IsNotExist(err) {
+		t.Fatalf("the guide is still there after the application left: %v", err)
+	}
+}
