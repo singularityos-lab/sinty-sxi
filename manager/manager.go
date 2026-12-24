@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -295,6 +296,9 @@ func (m *Manager) Available() []Available {
 	}
 	for _, name := range names {
 		for _, app := range m.indexes[name].Index.Apps {
+			if isFramework(&app) {
+				continue
+			}
 			a := Available{App: app, Source: name, Official: official[name]}
 			var have uint64
 			if inst := m.reg.Apps[app.ID]; inst != nil && inst.Source == name {
@@ -314,6 +318,9 @@ func (m *Manager) Updates() []string {
 	defer m.mu.Unlock()
 	var ids []string
 	for _, inst := range m.reg.list() {
+		if inst.Framework {
+			continue
+		}
 		signed := m.indexes[inst.Source]
 		if signed == nil {
 			continue
@@ -363,7 +370,7 @@ func systemBuild(path string) string {
 func (m *Manager) Installed() []Installed {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.reg.list()
+	return slices.DeleteFunc(m.reg.list(), func(app Installed) bool { return app.Framework })
 }
 
 func (m *Manager) find(id string) (string, *index.App) {
@@ -441,8 +448,17 @@ func (m *Manager) fetchPiece(ctx context.Context, url string, size int64, f *os.
 func (m *Manager) Install(ctx context.Context, id string, progress Progress) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.install(ctx, id, false, progress); err != nil {
+		m.dropFrameworks()
+		return err
+	}
+	m.dropFrameworks()
+	return m.exportSchemas()
+}
+
+func (m *Manager) install(ctx context.Context, id string, framework bool, progress Progress) error {
 	source, app := m.find(id)
-	if app == nil {
+	if app == nil || isFramework(app) != framework {
 		return ErrUnknownApp
 	}
 	release := app.LatestFor(m.cfg.Arch, m.cfg.OSBuild)
@@ -493,6 +509,10 @@ func (m *Manager) Install(ctx context.Context, id string, progress Progress) err
 		return err
 	}
 	verified, verr := bundle.Verify(stageMount, m.store, m.cfg.Now())
+	var requires []string
+	if verr == nil {
+		requires, verr = readRequires(stageMount)
+	}
 	m.cfg.Mounter.Release(stageName, stageMount, stagedImage, stagedHash)
 	os.Remove(stageMount)
 	if verr != nil {
@@ -504,6 +524,12 @@ func (m *Manager) Install(ctx context.Context, id string, progress Progress) err
 	}
 	if !hasEntry(man, m.cfg.Arch) {
 		return ErrNoRelease
+	}
+	if framework && len(requires) > 0 {
+		return fmt.Errorf("%w: a framework cannot require another", ErrRequires)
+	}
+	if err := m.installFrameworks(ctx, source, requires, progress); err != nil {
+		return err
 	}
 	if err := os.Rename(stagedImage, m.imagePath(release.Slot)); err != nil {
 		return err
@@ -519,8 +545,9 @@ func (m *Manager) Install(ctx context.Context, id string, progress Progress) err
 		Name:      man.DisplayName,
 		Publisher: hex.EncodeToString(man.PublisherIdentity[:]),
 		Source:    source,
-		Active:    Slot{Version: man.ReleaseVersion, Sequence: man.ReleaseSequence, Slot: release.Slot, Verity: release.Verity, SHA256: release.SHA256},
+		Active:    Slot{Version: man.ReleaseVersion, Sequence: man.ReleaseSequence, Slot: release.Slot, Verity: release.Verity, SHA256: release.SHA256, Requires: requires},
 		Installed: m.cfg.Now().UTC().Format(time.RFC3339),
+		Framework: framework,
 	}
 	if current != nil {
 		previous := current.Active
@@ -550,7 +577,7 @@ func (m *Manager) Install(ctx context.Context, id string, progress Progress) err
 		}
 		return err
 	}
-	return m.exportSchemas()
+	return nil
 }
 
 func hasEntry(man *wire.Manifest, arch string) bool {
@@ -570,6 +597,9 @@ func (m *Manager) Remove(id string) error {
 	if app == nil {
 		return ErrNotInstalled
 	}
+	if app.Framework && m.required(id) {
+		return ErrRequired
+	}
 	m.deactivate(app)
 	delete(m.reg.Apps, id)
 	if err := m.reg.save(); err != nil {
@@ -584,6 +614,7 @@ func (m *Manager) Remove(id string) error {
 			os.Remove(m.hashPath(slot.Slot))
 		}
 	}
+	m.dropFrameworks()
 	return nil
 }
 

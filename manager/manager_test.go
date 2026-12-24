@@ -47,7 +47,16 @@ func newPublisher(t *testing.T) *publisher {
 
 func (p *publisher) release(t *testing.T, sequence uint64, text string) index.Release {
 	t.Helper()
+	return p.releaseOf(t, "dev.sinty.hello", sequence, text)
+}
+
+func (p *publisher) releaseOf(t *testing.T, id string, sequence uint64, text string, requires ...string) index.Release {
+	t.Helper()
 	payload := t.TempDir()
+	if len(requires) > 0 {
+		os.MkdirAll(filepath.Join(payload, "share/sxi"), 0o755)
+		os.WriteFile(filepath.Join(payload, requiresPath), []byte(strings.Join(requires, "\n")+"\n"), 0o644)
+	}
 	os.MkdirAll(filepath.Join(payload, "Images/amd64"), 0o755)
 	os.MkdirAll(filepath.Join(payload, "Resources"), 0o755)
 	os.MkdirAll(filepath.Join(payload, "Icons"), 0o755)
@@ -69,7 +78,7 @@ func (p *publisher) release(t *testing.T, sequence uint64, text string) index.Re
 	dir := filepath.Join(t.TempDir(), "Hello.sxi")
 	t.Cleanup(func() { bundle.Unseal(dir) })
 	v, err := bundle.Build(payload, dir, bundle.Spec{
-		ApplicationID: "dev.sinty.hello", DisplayName: "Hello", ReleaseVersion: fmt.Sprint(sequence), ReleaseSequence: sequence,
+		ApplicationID: id, DisplayName: "Hello", ReleaseVersion: fmt.Sprint(sequence), ReleaseSequence: sequence,
 		EntryPoints: []wire.EntryPoint{{Architecture: wire.AMD64, ImagePath: "Images/amd64/main", Personality: wire.Linux}},
 		Resources:   []string{"Resources/dev.sinty.hello.gschema.xml", "Resources/evil.gschema.xml", "Resources/hello.desktop"},
 		Icons:       []string{"Icons/hello.svg"},
@@ -84,7 +93,7 @@ func (p *publisher) release(t *testing.T, sequence uint64, text string) index.Re
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(out)
-	name := fmt.Sprintf("hello-%d.sxi", sequence)
+	name := fmt.Sprintf("%s-%d.sxi", id[strings.LastIndex(id, ".")+1:], sequence)
 	p.files[name] = data
 	return index.Release{
 		Version: fmt.Sprint(sequence), Sequence: sequence, URL: "/" + name, Size: packed.Size,
@@ -95,15 +104,22 @@ func (p *publisher) release(t *testing.T, sequence uint64, text string) index.Re
 
 func (p *publisher) publish(t *testing.T, base string, sequence uint64, releases ...index.Release) {
 	t.Helper()
+	p.publishApps(t, base, sequence, index.App{ID: "dev.sinty.hello", Name: "Hello", Releases: releases})
+}
+
+func (p *publisher) publishApps(t *testing.T, base string, sequence uint64, apps ...index.App) {
+	t.Helper()
 	id := cose.KeyIDOf(p.root)
-	for i := range releases {
-		if !strings.HasPrefix(releases[i].URL, "http") {
-			releases[i].URL = base + releases[i].URL
+	for _, app := range apps {
+		for i := range app.Releases {
+			if !strings.HasPrefix(app.Releases[i].URL, "http") {
+				app.Releases[i].URL = base + app.Releases[i].URL
+			}
 		}
 	}
 	ix := &index.Index{
 		Schema: index.Schema, Root: hex.EncodeToString(id[:]), Name: "Test", Sequence: sequence, Generated: "2027-01-01T00:00:00Z",
-		Apps: []index.App{{ID: "dev.sinty.hello", Name: "Hello", Releases: releases}},
+		Apps: apps,
 	}
 	delete(p.files, "index2.json")
 	if ix.NeedsNewerClients() {

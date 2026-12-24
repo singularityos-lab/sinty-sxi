@@ -54,6 +54,20 @@ mode, size and SHA-256 digest. Directories are `0555`, data files `0444` and
 images `0555`. Links, devices, sockets, FIFOs, extended attributes, extra or
 missing files and objects on another mount fail verification.
 
+## Frameworks
+
+Applications can share libraries the base system does not provide. A framework
+is a bundle whose index entry has the category `Framework`. An application
+names the frameworks it loads in `share/sxi/requires`, one identifier per line,
+at most eight.
+
+Installing an application installs the frameworks it lacks from the same
+source, and fails if one is not offered there. Frameworks are not listed as
+applications and cannot be installed or removed on their own. A framework is
+removed when no installed release, nor the release an application can roll back
+to, requires it. A framework that changes its interface is published under a
+new identifier, so installed applications keep the one they were built with.
+
 ## Signatures
 
 All signatures are COSE Sign1 (RFC 9052) with Ed25519. The structure is tagged

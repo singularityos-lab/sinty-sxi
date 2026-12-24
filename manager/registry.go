@@ -14,6 +14,8 @@ type Slot struct {
 	Slot     string `json:"slot"`
 	Verity   string `json:"verity"`
 	SHA256   string `json:"sha256"`
+	// Requires lists the frameworks this release loads.
+	Requires []string `json:"requires,omitempty"`
 }
 
 type Installed struct {
@@ -24,6 +26,8 @@ type Installed struct {
 	Active    Slot   `json:"active"`
 	Previous  *Slot  `json:"previous,omitempty"`
 	Installed string `json:"installed"`
+	// Framework is set when the bundle was installed because an application requires it.
+	Framework bool `json:"framework,omitempty"`
 }
 
 type registry struct {
