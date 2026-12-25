@@ -58,6 +58,12 @@ func TestFrameworksFollowTheApplications(t *testing.T) {
 		t.Fatalf("installing a framework alone = %v", err)
 	}
 	install(hello)
+	if _, err := os.Stat(m.desktopPath(old)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a framework shows up among the applications: %v", err)
+	}
+	if _, err := os.Stat(m.desktopPath(hello)); err != nil {
+		t.Fatal(err)
+	}
 	expect("install", map[string]bool{hello: true, old: true, fresh: false})
 	if len(m.Installed()) != 1 {
 		t.Fatalf("installed = %+v", m.Installed())

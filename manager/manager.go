@@ -167,6 +167,10 @@ func (m *Manager) activate(app *Installed) error {
 	if err := m.cfg.Mounter.Mount(m.imagePath(slot), m.hashPath(slot), index.Decode32(app.Active.Verity), mapName(slot), m.appMount(app.ID), true); err != nil {
 		return err
 	}
+	// Only the applications that require a framework use it: the desktop has nothing to open.
+	if app.Framework {
+		return nil
+	}
 	return m.export(app)
 }
 
