@@ -136,7 +136,7 @@ from the mount. An SVG icon is linked into the hicolor theme under
 Applications built with the prefix `/run/sxi/apps/ID` keep the usual
 `bin`, `lib` and `share` layout, so their compiled-in paths, translations and
 data point into their own mount. sxid links their icons, D-Bus services,
-Singularity search providers, app settings, capabilities, share targets, file
+Sinty search providers, app settings, capabilities, share targets, file
 actions, widgets and shell plugins into `/run/sxi/share`, which comes after the
 system data directories, so an application never replaces a system file. A
 D-Bus service is only linked when the name it activates belongs to the
